@@ -120,14 +120,15 @@ versions each build used.
 
 #### Contracts scaffold can't build: `builder: stellar`
 
-A soroban-sdk N contract only builds under a builder that reports stellar-cli
-N or later, and scaffold reports the stellar-cli library it links (28.1.0 in
-scaffold 0.0.31 to 0.0.34). For such a contract, pass `builder: stellar`. It
-builds with `stellar contract build` from `stellar_cli_version`, installed
-from the release's x86_64 Linux archive and checked against
-`stellar_cli_sha256`, and adds the `binver` and `name` meta that scaffold adds
-(registry-publish checks `binver`). The default, `builder: scaffold`, is
-unchanged.
+- soroban-sdk 29 or older: use the default, `builder: scaffold`.
+- soroban-sdk 30 or newer: use `builder: stellar`.
+
+soroban-sdk 30 added a build check that requires stellar-cli 30 or later, and
+scaffold reports the stellar-cli library it links (28.1.0 in scaffold 0.0.31
+to 0.0.34). `builder: stellar` builds with `stellar contract build` from
+`stellar_cli_version`, installed from the release's x86_64 Linux archive and
+checked against `stellar_cli_sha256`, and adds the `binver` and `name` meta
+that scaffold adds (registry-publish checks `binver`).
 
 ```yaml
   with:
