@@ -1,0 +1,153 @@
+name: Test contract-release
+
+# Builds released stellar-registry/perch contracts through this commit's
+# contract-release.yml with dry_run (no release, notice or attestation), on the
+# same runner image the releases were built on, and checks the bytes:
+#   - reproduce: builder scaffold with the toolchain those releases were built
+#     with (scaffold 0.0.27, stellar-cli 26.0.0, rustc 1.99.0 where the repo's
+#     toolchain file doesn't pin one) must give each released asset's sha256.
+#   - sdk30: builder stellar with stellar-cli 30.0.1 must build perch's
+#     soroban-sdk 30 contract and keep the binver and name meta.
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/contract-release.yml
+      - .github/workflows/test-contract-release.yml
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  reproduce:
+    # contract-release asks for these; dry_run uses none of them. Same-repo
+    # branches only: a fork's token can't grant them.
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      id-token: write
+      contents: write
+      attestations: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { package: perch-ed25519-verifier, version: 10.0.3, ref: e844485f0a5abe460916482b033489a4349eebbd }
+          - { package: perch-interpreter, version: 0.2.0, ref: e844485f0a5abe460916482b033489a4349eebbd }
+          - { package: perch-spending-limit, version: 0.1.5, ref: e844485f0a5abe460916482b033489a4349eebbd }
+          - { package: perch-mldsa-verifier, version: 0.1.1, ref: e844485f0a5abe460916482b033489a4349eebbd }
+          - { package: perch-doc-compiler, version: 0.4.0, ref: e844485f0a5abe460916482b033489a4349eebbd }
+          - { package: perch-account, version: 0.5.0, ref: fb26f9c739b3e121b80e4ef0d50c9fec32c03d90 }
+          - { package: perch-constructorless-registry, version: 0.1.0, ref: c0cbe2885c0230e3f6a8a9265e13bfc93b8bbf6b }
+    uses: ./.github/workflows/contract-release.yml
+    with:
+      package: ${{ matrix.package }}
+      release_name: reproduce-${{ matrix.package }}-v${{ matrix.version }}
+      rust_toolchain: "1.99.0"
+      scaffold_version: "0.0.27"
+      stellar_cli_version: "26.0.0"
+      dry_run: true
+      dry_run_repository: stellar-registry/perch
+      dry_run_ref: ${{ matrix.ref }}
+    secrets:
+      release_token: ${{ secrets.GITHUB_TOKEN }}
+
+  sdk30:
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      id-token: write
+      contents: write
+      attestations: write
+    uses: ./.github/workflows/contract-release.yml
+    with:
+      package: perch-mldsa-verifier
+      release_name: sdk30-perch-mldsa-verifier
+      builder: stellar
+      stellar_cli_version: "30.0.1"
+      stellar_cli_sha256: 48c70074020e09af0a3ebbd2bf62d53c9aec47935e49a112d3cd90fb4e37658f
+      dry_run: true
+      dry_run_repository: stellar-registry/perch
+      dry_run_ref: 1fb14767a23ff4489e8a84a435ad90bd7de47fe9
+    secrets:
+      release_token: ${{ secrets.GITHUB_TOKEN }}
+
+  check:
+    needs: [reproduce, sdk30]
+    if: ${{ !cancelled() && needs.reproduce.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: built
+      - name: Compare with the released assets
+        run: |
+          set -euo pipefail
+          # The sha256 of each release's attested wasm asset on stellar-registry/perch.
+          expected='
+          reproduce-perch-ed25519-verifier-v10.0.3/perch-ed25519-verifier_v10.0.3.wasm 019639007ca1ed13cc0a584734eb4deb8e8daba575bd976db17c3b33fe38b7fe
+          reproduce-perch-interpreter-v0.2.0/perch-interpreter_v0.2.0.wasm 668a8ea48deb16a54448435f4576dce09fe85b0b573c042eef54ac5b0bcf6e45
+          reproduce-perch-spending-limit-v0.1.5/perch-spending-limit_v0.1.5.wasm 05fc411729f6f727f1a7839ddd5988ef6b369f1a2f63c8ed54829e518eb83647
+          reproduce-perch-mldsa-verifier-v0.1.1/perch-mldsa-verifier_v0.1.1.wasm 4d460f5bed51cb5ad2e37348e75528be41d958b183e9a262217d1d1b69f89449
+          reproduce-perch-doc-compiler-v0.4.0/perch-doc-compiler_v0.4.0.wasm c92b48e47e83c333e24db25873418857c255569ff154b53c1e6a27f3a516405e
+          reproduce-perch-account-v0.5.0/perch-account_v0.5.0.wasm c4889700979a1e82d9bb278b6ee025f3d0debc80d09b3ed9a5a0d1cc2d84e9f1
+          reproduce-perch-constructorless-registry-v0.1.0/perch-constructorless-registry_v0.1.0.wasm 0acc4da2b0b44b70988fe9a3b64b31e7ace166e5a949e9e6846f72c6ce93c055
+          '
+          fail=0
+          {
+            echo "| wasm | released sha256 | built sha256 | |"
+            echo "| --- | --- | --- | --- |"
+          } >>"$GITHUB_STEP_SUMMARY"
+          while read -r path want; do
+            [ -n "$path" ] || continue
+            if [ -f "built/$path" ]; then
+              got=$(sha256sum "built/$path" | cut -d' ' -f1)
+            else
+              got="(not built)"
+            fi
+            if [ "$got" = "$want" ]; then ok=match; else ok=DIFFERS; fail=1; fi
+            echo "$path $want $got $ok"
+            echo "| ${path#*/} | \`$want\` | \`$got\` | $ok |" >>"$GITHUB_STEP_SUMMARY"
+          done <<<"$expected"
+          exit "$fail"
+      - name: Check the soroban-sdk 30 build's meta
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          wasm=built/sdk30-perch-mldsa-verifier/perch-mldsa-verifier_v0.1.1.wasm
+          sha256sum "$wasm"
+          python3 - "$wasm" <<'EOF'
+          import struct, sys
+
+          def leb(b, i):
+              n = s = 0
+              while True:
+                  x = b[i]; i += 1
+                  n |= (x & 0x7F) << s; s += 7
+                  if x < 0x80:
+                      return n, i
+
+          def xdr_str(b, i):
+              (n,) = struct.unpack_from(">I", b, i); i += 4
+              return b[i:i + n].decode(), i + (n + 3) // 4 * 4
+
+          b = open(sys.argv[1], "rb").read()
+          i, meta = 8, {}
+          while i < len(b):
+              sid = b[i]; size, i = leb(b, i + 1); end = i + size
+              if sid == 0:
+                  n, j = leb(b, i)
+                  if b[j:j + n] == b"contractmetav0":
+                      j += n
+                      while j < end:
+                          j += 4  # SCMetaKind::ScMetaV0
+                          k, j = xdr_str(b, j)
+                          v, j = xdr_str(b, j)
+                          meta.setdefault(k, v)
+              i = end
+          for k, v in meta.items():
+              print(f"{k}={v}")
+          want = {"binver": "0.1.1", "name": "perch-mldsa-verifier"}
+          bad = {k: meta.get(k) for k, v in want.items() if meta.get(k) != v}
+          if bad or not meta.get("rssdkver", "").startswith("30.") or not meta.get("cliver", "").startswith("30.0.1"):
+              sys.exit(f"unexpected meta: {bad or meta}")
+          EOF

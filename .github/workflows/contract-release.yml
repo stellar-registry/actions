@@ -17,6 +17,13 @@ name: Build and Release Contract
 #   - stellar-cli (`stellar_cli_version`): runs `contract optimize`.
 # Changing a default changes the hash of every caller that relies on it, so
 # it is a major release.
+#
+# `builder: stellar` (opt-in) builds with `stellar contract build` from
+# stellar-cli instead of scaffold, for contracts scaffold can't build: a
+# soroban-sdk N contract needs a builder that reports stellar-cli N or later,
+# and scaffold reports the stellar-cli library it links. That stellar-cli is
+# downloaded and checked against `stellar_cli_sha256`, and the build adds the
+# `binver` and `name` meta scaffold would have added.
 
 on:
   workflow_call:
@@ -66,6 +73,35 @@ on:
         required: false
         default: "0.0.31"
         type: string
+      builder:
+        description: >-
+          `scaffold` (default) builds with `stellar scaffold build`; `stellar`
+          builds with `stellar contract build` from `stellar_cli_version`.
+        required: false
+        default: "scaffold"
+        type: string
+      stellar_cli_sha256:
+        description: >-
+          SHA-256 of stellar-cli-<stellar_cli_version>-x86_64-unknown-linux-gnu.tar.gz.
+          Required with `builder: stellar`, which installs stellar-cli from that
+          archive.
+        required: false
+        type: string
+      dry_run:
+        description: >-
+          Build only: skip the release, the stellar.expert notice and the
+          attestation, and upload the wasm as a workflow artifact instead.
+        required: false
+        default: false
+        type: boolean
+      dry_run_repository:
+        description: "With dry_run only: owner/repo to build instead of this run's repository."
+        required: false
+        type: string
+      dry_run_ref:
+        description: "With dry_run only: full commit sha of dry_run_repository to build."
+        required: false
+        type: string
     secrets:
       release_token:
         description: "Github token"
@@ -85,8 +121,36 @@ jobs:
           RUST_TOOLCHAIN: ${{ inputs.rust_toolchain }}
           STELLAR_CLI_VERSION: ${{ inputs.stellar_cli_version }}
           SCAFFOLD_VERSION: ${{ inputs.scaffold_version }}
+          BUILDER: ${{ inputs.builder }}
+          STELLAR_CLI_SHA256: ${{ inputs.stellar_cli_sha256 }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          DRY_RUN_REPOSITORY: ${{ inputs.dry_run_repository }}
+          DRY_RUN_REF: ${{ inputs.dry_run_ref }}
         run: |
           set -euo pipefail
+          case "$BUILDER" in
+            scaffold) ;;
+            stellar)
+              if ! [[ "$STELLAR_CLI_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+                echo "::error::builder stellar needs stellar_cli_sha256 (64 lowercase hex)"
+                exit 1
+              fi
+              ;;
+            *)
+              echo "::error::builder '$BUILDER' is not scaffold or stellar"
+              exit 1
+              ;;
+          esac
+          if [ -n "$DRY_RUN_REPOSITORY$DRY_RUN_REF" ]; then
+            if [ "$DRY_RUN" != true ]; then
+              echo "::error::dry_run_repository and dry_run_ref need dry_run"
+              exit 1
+            fi
+            if ! [[ "$DRY_RUN_REPOSITORY" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ && "$DRY_RUN_REF" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error::dry_run_repository must be owner/repo and dry_run_ref a full commit sha"
+              exit 1
+            fi
+          fi
           semver='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
           dated='^(stable|beta|nightly)-[0-9]{4}-[0-9]{2}-[0-9]{2}$'
           if ! [[ "$RUST_TOOLCHAIN" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || "$RUST_TOOLCHAIN" =~ $dated ]]; then
@@ -101,9 +165,11 @@ jobs:
           done
 
       - uses: cargo-bins/cargo-binstall@3be4ad2b146f3302f92e5956c54fedbb6ae8cccc # v1.25.3
+        if: inputs.builder == 'scaffold'
         with:
           version: 1.25.3
       - name: install scaffold-stellar
+        if: inputs.builder == 'scaffold'
         env:
           SCAFFOLD_VERSION: ${{ inputs.scaffold_version }}
         run: |
@@ -125,6 +191,9 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           path: ${{ env.WORK_DIR }}
+          # Both are this run's repository and commit unless dry_run names others.
+          repository: ${{ inputs.dry_run_repository || github.repository }}
+          ref: ${{ inputs.dry_run_ref }}
           persist-credentials: false
 
       - name: Set relative path
@@ -224,17 +293,35 @@ jobs:
           echo "OUTPUT=$OUTPUT" >>"$GITHUB_ENV"
 
       - name: Install stellar-cli
+        if: inputs.builder == 'scaffold'
         uses: stellar/stellar-cli@c0f4d0da891bbf214c08b8c5035ae6db80e9a3bd # v28.1.0
         with:
           # The action installs (and attestation-verifies) this release; without
           # it, it would derive the version from the ref, which is a sha here.
           version: ${{ inputs.stellar_cli_version }}
+      - name: Install stellar-cli (checksum-pinned)
+        if: inputs.builder == 'stellar'
+        env:
+          STELLAR_CLI_VERSION: ${{ inputs.stellar_cli_version }}
+          STELLAR_CLI_SHA256: ${{ inputs.stellar_cli_sha256 }}
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/stellar-cli.tar.gz"
+          curl -fsSL --retry 5 --retry-all-errors -o "$archive" \
+            "https://github.com/stellar/stellar-cli/releases/download/v${STELLAR_CLI_VERSION}/stellar-cli-${STELLAR_CLI_VERSION}-x86_64-unknown-linux-gnu.tar.gz"
+          echo "$STELLAR_CLI_SHA256  $archive" | sha256sum -c -
+          mkdir -p "$HOME/.local/bin"
+          tar -xzf "$archive" -C "$HOME/.local/bin" stellar
+          echo "$HOME/.local/bin" >>"$GITHUB_PATH"
+          "$HOME/.local/bin/stellar" --version
       - name: Build contract
         working-directory: ${{ env.WORK_DIR }}
         env:
           PACKAGE: ${{ inputs.package }}
           HOME_DOMAIN: ${{ inputs.home_domain }}
           PROFILE: ${{ inputs.profile }}
+          BUILDER: ${{ inputs.builder }}
+          SOURCE_REPOSITORY: ${{ inputs.dry_run_repository || github.repository }}
         run: |
           set -euo pipefail
           # Build command arguments
@@ -245,19 +332,25 @@ jobs:
           else
             PACKAGE_NAME=$(grep -m1 '^name =' Cargo.toml | cut -d '"' -f2)
           fi
-          args+=(--out-dir "$OUTPUT" --meta "source_repo=github:$GITHUB_REPOSITORY")
+          args+=(--out-dir "$OUTPUT" --meta "source_repo=github:$SOURCE_REPOSITORY")
           if [ -n "$HOME_DOMAIN" ]; then
             args+=(--meta "home_domain=$HOME_DOMAIN")
           fi
-
-          # Build the contract
-          stellar scaffold build "${args[@]}"
 
           # Get the package version
           PACKAGE_VERSION=$(jq -r --arg p "$PACKAGE_NAME" '.packages[] | select(.name == $p) | .version' <<<"$CARGO_METADATA")
           if [ -z "$PACKAGE_VERSION" ]; then
             echo "ERROR: Failed to get the package version"
             exit 1
+          fi
+
+          # Build the contract
+          if [ "$BUILDER" = stellar ]; then
+            # scaffold adds binver and name itself; registry-publish checks binver.
+            stellar contract build "${args[@]}" --optimize=false \
+              --meta "binver=$PACKAGE_VERSION" --meta "name=$PACKAGE_NAME"
+          else
+            stellar scaffold build "${args[@]}"
           fi
 
           # Build the wasm file name
@@ -286,11 +379,20 @@ jobs:
             echo '```'
             rustc --version
             stellar --version | head -n1
-            stellar-scaffold --version
+            if [ "$BUILDER" = scaffold ]; then stellar-scaffold --version; fi
             echo '```'
           } >>"$GITHUB_STEP_SUMMARY"
 
+      - name: Upload the wasm (dry run)
+        if: inputs.dry_run
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ inputs.release_name }}
+          path: ${{ env.OUTPUT }}/${{ env.WASM_FILE_NAME }}
+          if-no-files-found: error
+
       - name: Create release
+        if: ${{ !inputs.dry_run }}
         working-directory: ${{ env.OUTPUT }}
         env:
           GH_TOKEN: ${{ secrets.release_token }}
@@ -328,6 +430,7 @@ jobs:
         run: echo "$WASM_OUTPUT"
 
       - name: Send release info
+        if: ${{ !inputs.dry_run }}
         run: |
           JSON_OBJECT=$(node -e "console.log(JSON.stringify({
             repository: process.env.REPOSITORY,
@@ -357,6 +460,7 @@ jobs:
           MAKE_TARGET: ${{ inputs.make_target }}
 
       - name: Attest
+        if: ${{ !inputs.dry_run }}
         uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3.0.0
         with:
           subject-path: "${{ env.OUTPUT }}/${{ env.WASM_FILE_NAME }}"
