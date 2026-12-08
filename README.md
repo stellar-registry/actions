@@ -118,6 +118,36 @@ scaffold versions are embedded in the wasm's meta (`rsver`,
 links), so any change to them changes the hash. The job summary lists the
 versions each build used.
 
+#### Contracts scaffold can't build: `builder: stellar`
+
+A soroban-sdk N contract only builds under a builder that reports stellar-cli
+N or later, and scaffold reports the stellar-cli library it links (28.1.0 in
+scaffold 0.0.31 to 0.0.34). For such a contract, pass `builder: stellar`. It
+builds with `stellar contract build` from `stellar_cli_version`, installed
+from the release's x86_64 Linux archive and checked against
+`stellar_cli_sha256`, and adds the `binver` and `name` meta that scaffold adds
+(registry-publish checks `binver`). The default, `builder: scaffold`, is
+unchanged.
+
+```yaml
+  with:
+    package: my-sdk30-contract
+    release_name: my-sdk30-contract-v1.0.0
+    builder: stellar
+    stellar_cli_version: "30.0.1"
+    stellar_cli_sha256: 48c70074020e09af0a3ebbd2bf62d53c9aec47935e49a112d3cd90fb4e37658f
+```
+
+The wasm has no `scaffold_version` meta, and its `cliver` is the stellar-cli
+that built it.
+
+`dry_run: true` builds without the release, the stellar.expert notice or the
+attestation, and uploads the wasm as a workflow artifact named after
+`release_name`. With it, `dry_run_repository` and `dry_run_ref` (a full commit
+sha) build another repository's commit. `test-contract-release.yml` uses them
+to rebuild released stellar-registry/perch contracts on each change to this
+workflow and to check that the bytes match the released assets.
+
 ### `registry-publish.yml`
 
 On-chain publish of a **single** wasm to an **explicit registry contract id**,
