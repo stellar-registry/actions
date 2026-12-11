@@ -326,7 +326,81 @@ This workflow doesn't run migrations. If a new version needs one, run it
 yourself after the upgrade.
 
 `environment` and `signing_key` follow the same rules as in
-`registry-publish.yml`.
+`registry-publish.yml`. Set `dry_run: true` to resolve and simulate the
+upgrade without submitting it.
+
+## Publishing to mainnet
+
+Nothing in these workflows publishes to mainnet unless a caller asks it to.
+The recommended shape is a separate workflow that a person dispatches by hand
+for a version that the testnet pipeline already released:
+
+- **Same bytes as testnet.** Set `promote_from_network: testnet` on
+  `registry-publish` or `registry-publish-assets`. Each Wasm must already be
+  published on testnet under the same name and version with the same hash, or
+  the job refuses it. Mainnet only ever gets bytes that were released and
+  published on testnet first. `registry-publish` also needs
+  `promote_from_registry` (the testnet registry id). `registry-publish-assets`
+  uses testnet's verified registry unless you override it.
+- **A person approves it.** Run the job in a `mainnet` environment with
+  required reviewers and a `main`-only deployment branch rule, and keep the
+  mainnet key there. Whoever can merge to `main` and publish to testnet can
+  then only *request* a mainnet publish. A reviewer has to approve it.
+- **Dry run first.** Make `dry_run` default to `true`, so the first dispatch
+  runs every check and simulates every transaction without submitting
+  anything.
+
+```yaml
+name: Release (mainnet)
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Released version of my-contract to publish to mainnet, e.g. 1.2.3"
+        required: true
+      dry_run:
+        description: "Simulate only. Clear to publish."
+        type: boolean
+        default: true
+
+permissions: {}
+
+concurrency:
+  group: release-mainnet
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
+      id-token: write
+    uses: stellar-registry/actions/.github/workflows/registry-publish.yml@<sha> # vX.Y.Z
+    with:
+      registry: ${{ vars.MAINNET_REGISTRY_CONTRACT_ID }}
+      author: ${{ vars.MAINNET_AUTHOR_ADDRESS }}
+      wasm_name: my-contract
+      version: ${{ inputs.version }}
+      release_tag: my-contract-v${{ inputs.version }}
+      wasm_asset: my-contract_v${{ inputs.version }}.wasm
+      network: mainnet
+      promote_from_network: testnet
+      promote_from_registry: ${{ vars.REGISTRY_CONTRACT_ID }}
+      dry_run: ${{ inputs.dry_run }}
+      environment: mainnet              # required reviewers, main only
+    secrets:
+      signing_key: ${{ secrets.CI_PUBLISH_MAINNET_SECRET_KEY }}
+      release_token: ${{ secrets.GITHUB_TOKEN }}
+```
+
+A mainnet upgrade works the same way with `registry-upgrade.yml`: dispatch it
+by hand, in the `mainnet` environment, with `dry_run` on first.
+
+These workflows keep the mainnet key in GitHub. If your threat model doesn't
+allow that, for example because you sign with a hardware wallet, use the
+testnet pipeline as it is and run the mainnet publish from a machine you
+trust with the `stellar registry` CLI.
 
 ## Pinning
 
