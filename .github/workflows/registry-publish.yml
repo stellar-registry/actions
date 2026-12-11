@@ -22,6 +22,12 @@ name: Publish to Registry
 # (binds name→hash→author). The author's policy must allow `publish_hash`
 # too for that fallback.
 #
+# Promoting to mainnet: set `promote_from_network` (testnet) and
+# `promote_from_registry`, and the job refuses unless that registry already
+# holds this name and version with the same hash, so mainnet only gets bytes that were
+# released and published on testnet first. `dry_run` simulates the publish and
+# submits nothing. The README has a manually dispatched caller for this.
+#
 # Signing key from a GitHub environment: a job that calls a reusable workflow
 # can't set `environment:`, so set the `environment` input instead; the
 # publish job then runs in that environment. Pass the key as usual, naming the
@@ -112,6 +118,23 @@ on:
         required: false
         default: "28.0.0-aha.0"
         type: string
+      promote_from_network:
+        description: >-
+          testnet | futurenet: refuse unless `promote_from_registry` there
+          already holds this name and version with the same hash. Empty = no check.
+        required: false
+        default: ""
+        type: string
+      promote_from_registry:
+        description: "Registry contract id (C…) on `promote_from_network`. Required with it."
+        required: false
+        default: ""
+        type: string
+      dry_run:
+        description: "Run every check and simulate the publish; submit nothing (no deploy, no receipt)."
+        required: false
+        default: false
+        type: boolean
       environment:
         description: >-
           GitHub environment the publish job runs in, so `signing_key` can name
@@ -207,6 +230,33 @@ jobs:
             exit 1
           fi
 
+      - name: Check the same bytes are published on the promote-from network
+        if: ${{ inputs.promote_from_network != '' }}
+        env:
+          SRC_REGISTRY: ${{ inputs.promote_from_registry }}
+          SRC_NETWORK: ${{ inputs.promote_from_network }}
+          # A read needs no funded source account on that network.
+          STELLAR_ACCOUNT: ${{ secrets.signing_key }}
+        run: |
+          set -euo pipefail
+          [ -n "$SRC_REGISTRY" ] || { echo "::error::promote_from_network needs promote_from_registry" >&2; exit 1; }
+          case "$SRC_NETWORK" in
+            testnet) src_rpc=https://soroban-testnet.stellar.org; src_pass="Test SDF Network ; September 2015" ;;
+            futurenet) src_rpc=https://rpc-futurenet.stellar.org; src_pass="Test SDF Future Network ; October 2022" ;;
+            *) echo "::error::promote_from_network must be testnet or futurenet, not $SRC_NETWORK" >&2; exit 1 ;;
+          esac
+          local_hash=$(sha256sum "$WASM" | cut -d' ' -f1)
+          src_hash=$(STELLAR_NETWORK="$SRC_NETWORK" STELLAR_RPC_URL="$src_rpc" STELLAR_NETWORK_PASSPHRASE="$src_pass" \
+            stellar contract invoke --id "$SRC_REGISTRY" --send=no -- \
+            fetch_hash --wasm_name "$WASM_NAME" --version "\"$VERSION\"") || {
+            echo "::error::$WASM_NAME $VERSION is not published in $SRC_REGISTRY on $SRC_NETWORK; publish it there first" >&2; exit 1; }
+          src_hash=${src_hash//\"/}
+          if [ "$src_hash" != "$local_hash" ]; then
+            echo "::error::$WASM_NAME $VERSION is $src_hash on $SRC_NETWORK but the release asset is $local_hash" >&2
+            exit 1
+          fi
+          echo "$WASM_NAME $VERSION matches $SRC_NETWORK ($src_hash)"
+
       - name: Publish (smart-account-signed publish, or upload + publish_hash)
         id: publish
         env:
@@ -214,8 +264,11 @@ jobs:
           STELLAR_ACCOUNT: ${{ secrets.signing_key }}
           STELLAR_SIGN_WITH_KEY: ${{ secrets.signing_key }}
           MAX_WASM: ${{ inputs.publish_max_wasm_bytes }}
+          DRY_RUN: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
+          send=yes
+          if [ "$DRY_RUN" = true ]; then send=no; echo "dry run: simulating, nothing is submitted"; fi
           LOCAL_HASH=$(sha256sum "$WASM" | cut -d' ' -f1)
           echo "wasm_hash=$LOCAL_HASH" >>"$GITHUB_OUTPUT"
 
@@ -250,9 +303,10 @@ jobs:
             # One transaction: the registry uploads the bytes itself and binds
             # name→hash→author; the author's signature covers the code.
             echo "method=publish" >>"$GITHUB_OUTPUT"
-            stellar contract invoke --id "$REGISTRY" -- \
+            stellar contract invoke --id "$REGISTRY" --send="$send" -- \
               publish --wasm_name "$WASM_NAME" --author "$AUTHOR" \
               --wasm-file-path "$WASM" --version "$VERSION"
+            [ "$send" = yes ] || exit 0
             onchain=$(stellar contract invoke --id "$REGISTRY" --send=no -- \
               fetch_hash --wasm_name "$WASM_NAME" --version "\"$VERSION\"")
             if [ "${onchain//\"/}" != "$LOCAL_HASH" ]; then
@@ -263,11 +317,14 @@ jobs:
             # the ledger hash matches, then bind name→hash→author.
             echo "method=publish_hash" >>"$GITHUB_OUTPUT"
             echo "wasm is $size bytes (> $MAX_WASM): upload + publish_hash"
-            uploaded=$(stellar contract upload --wasm "$WASM")
-            if [ "$uploaded" != "$LOCAL_HASH" ]; then
-              echo "uploaded hash $uploaded != local $LOCAL_HASH" >&2; exit 1
+            # publish_hash doesn't read the code, so a dry run skips the upload.
+            if [ "$send" = yes ]; then
+              uploaded=$(stellar contract upload --wasm "$WASM")
+              if [ "$uploaded" != "$LOCAL_HASH" ]; then
+                echo "uploaded hash $uploaded != local $LOCAL_HASH" >&2; exit 1
+              fi
             fi
-            stellar contract invoke --id "$REGISTRY" -- \
+            stellar contract invoke --id "$REGISTRY" --send="$send" -- \
               publish_hash --wasm_name "$WASM_NAME" --author "$AUTHOR" \
               --wasm_hash "$LOCAL_HASH" --version "$VERSION"
           fi
@@ -276,7 +333,7 @@ jobs:
         id: deploy
         # Not gated on SKIP: a rerun after a publish that landed but a deploy that
         # failed must still deploy, and redeploying is idempotent.
-        if: ${{ inputs.deploy }}
+        if: ${{ inputs.deploy && !inputs.dry_run }}
         env:
           STELLAR_ACCOUNT: ${{ secrets.signing_key }}
         run: |
@@ -289,7 +346,7 @@ jobs:
           echo "contract_id=${addr//\"/}" >>"$GITHUB_OUTPUT"
 
       - name: Attach the publish receipt to the release
-        if: ${{ env.SKIP != '1' }}
+        if: ${{ env.SKIP != '1' && !inputs.dry_run }}
         env:
           GH_TOKEN: ${{ secrets.release_token }}
           WASM_HASH: ${{ steps.publish.outputs.wasm_hash }}
