@@ -282,6 +282,52 @@ made by any workflow in the caller repo.
 
 The job fails if a listed package has no asset.
 
+### `registry-upgrade.yml`
+
+Upgrades a contract **registered under a name** to a Wasm version already
+published in the same registry, by calling
+`upgrade_contract(name, wasm_name, version, upgrade_fn)` on the registry. The
+registry then calls the contract's `upgrade(wasm_hash)`. If the contract
+already runs that Wasm, the job skips the call, so reruns are safe. After an
+upgrade, it checks that the contract now runs the expected hash.
+
+It's a separate workflow from the publish ones so that an upgrade is never a
+side effect of a release. Trigger it by hand, or run it in an `environment`
+with required reviewers:
+
+```yaml
+on:
+  workflow_dispatch:
+    inputs:
+      version: { description: "Wasm version to upgrade to", required: true }
+
+jobs:
+  upgrade:
+    uses: stellar-registry/actions/.github/workflows/registry-upgrade.yml@<sha>
+    with:
+      registry: ${{ vars.REGISTRY_CONTRACT_ID }}
+      contract_name: my-contract
+      wasm_name: my-contract
+      version: ${{ inputs.version }}   # empty = latest published version
+      network: testnet
+      environment: testnet-upgrade     # e.g. with required reviewers
+    secrets:
+      signing_key: ${{ secrets.CI_UPGRADE_SECRET_KEY }}
+```
+
+The contract's admin has to authorize the upgrade. The admin can be the
+signing key's own G… account, or a smart account whose CAP-71 delegate is the
+signing key (signed through the theahaco/stellar-cli fork, as in
+`registry-publish.yml`). In the second case, the smart account's policy must
+allow the contract's upgrade call. Set `upgrade_fn` if that function isn't
+named `upgrade`; it must take the new Wasm hash as its only argument.
+
+This workflow doesn't run migrations. If a new version needs one, run it
+yourself after the upgrade.
+
+`environment` and `signing_key` follow the same rules as in
+`registry-publish.yml`.
+
 ## Pinning
 
 Pin `uses:` references to a commit sha, not a branch — these workflows sign

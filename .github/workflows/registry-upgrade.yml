@@ -1,0 +1,207 @@
+name: Upgrade a registered contract
+
+# Reusable: upgrade a contract registered under a name in a Stellar Registry to
+# a Wasm version already published there, through
+# `registry.upgrade_contract(name, wasm_name, version, upgrade_fn)`.
+#
+# Kept apart from registry-publish.yml so an upgrade is always a deliberate
+# step: call it from `workflow_dispatch`, or set `environment` to one with
+# required reviewers.
+#
+# The registry calls the contract's `upgrade(wasm_hash)` (or `upgrade_fn`), so
+# the contract's admin must authorize it. The admin is either the signing key
+# itself (a G… account) or a smart account whose delegate is the signing key,
+# signed through the theahaco/stellar-cli fork as in registry-publish.yml; that
+# smart account's policy must allow the upgrade call.
+#
+# Migrations are out of scope: this swaps the code and nothing else.
+
+on:
+  workflow_call:
+    inputs:
+      registry:
+        description: "Registry contract id (C…) the contract is registered in."
+        required: true
+        type: string
+      contract_name:
+        description: "Registered name of the contract to upgrade."
+        required: true
+        type: string
+      wasm_name:
+        description: "Published Wasm name to upgrade to."
+        required: true
+        type: string
+      version:
+        description: "Published Wasm version to upgrade to. Empty = the latest."
+        required: false
+        default: ""
+        type: string
+      upgrade_fn:
+        description: "The contract's upgrade function. Empty = `upgrade`."
+        required: false
+        default: ""
+        type: string
+      network:
+        description: "Stellar network passphrase key: testnet | mainnet."
+        required: false
+        default: testnet
+        type: string
+      rpc_url:
+        description: "Soroban RPC URL. Defaults to the public endpoint for `network`."
+        required: false
+        type: string
+      network_passphrase:
+        description: "Network passphrase. Defaults to the constant for `network`."
+        required: false
+        type: string
+      stellar_cli_repo:
+        description: "owner/repo of the smart-account-signing stellar-cli fork."
+        required: false
+        default: "theahaco/stellar-cli"
+        type: string
+      stellar_cli_version:
+        description: "Fork stellar-cli version to install (matches a v<version> release)."
+        required: false
+        default: "28.0.0-aha.0"
+        type: string
+      environment:
+        description: >-
+          GitHub environment the upgrade job runs in, so `signing_key` can name
+          one of its secrets and its protection rules apply. Empty = no environment.
+        required: false
+        default: ""
+        type: string
+    secrets:
+      signing_key:
+        description: "S… seed of the admin key, or of the admin smart account's delegate (also the fee source)."
+        required: true
+    outputs:
+      contract_id:
+        description: "Contract id (C…) behind `contract_name`."
+        value: ${{ jobs.upgrade.outputs.contract_id }}
+      wasm_hash:
+        description: "Wasm hash the contract runs after the job."
+        value: ${{ jobs.upgrade.outputs.wasm_hash }}
+      previous_wasm_hash:
+        description: "Wasm hash the contract ran before the job."
+        value: ${{ jobs.upgrade.outputs.previous_wasm_hash }}
+      upgraded:
+        description: "'true' if this run upgraded the contract, 'false' if it already ran the target Wasm."
+        value: ${{ jobs.upgrade.outputs.upgraded }}
+
+jobs:
+  upgrade:
+    runs-on: ubuntu-latest
+    # An empty name means no environment.
+    environment: ${{ inputs.environment }}
+    permissions: {}
+    outputs:
+      contract_id: ${{ steps.resolve.outputs.contract_id }}
+      wasm_hash: ${{ steps.upgrade.outputs.wasm_hash }}
+      previous_wasm_hash: ${{ steps.resolve.outputs.previous_wasm_hash }}
+      upgraded: ${{ steps.upgrade.outputs.upgraded }}
+    env:
+      STELLAR_NETWORK: ${{ inputs.network }}
+      STELLAR_RPC_URL: ${{ inputs.rpc_url || (inputs.network == 'mainnet' && 'https://mainnet.sorobanrpc.com' || 'https://soroban-testnet.stellar.org') }}
+      STELLAR_NETWORK_PASSPHRASE: ${{ inputs.network_passphrase || (inputs.network == 'mainnet' && 'Public Global Stellar Network ; September 2015' || 'Test SDF Network ; September 2015') }}
+      REGISTRY: ${{ inputs.registry }}
+      CONTRACT_NAME: ${{ inputs.contract_name }}
+      WASM_NAME: ${{ inputs.wasm_name }}
+      VERSION: ${{ inputs.version }}
+      UPGRADE_FN: ${{ inputs.upgrade_fn }}
+    steps:
+      - name: Check the signing key resolved
+        env:
+          SIGNING_KEY: ${{ secrets.signing_key }}
+          ENVIRONMENT: ${{ inputs.environment }}
+        run: |
+          if [ -z "$SIGNING_KEY" ]; then
+            echo "::error::signing_key resolved to an empty string (environment: ${ENVIRONMENT:-none}); the secret the caller names must exist where this job can read it" >&2
+            exit 1
+          fi
+
+      - name: Install the smart-account-signing stellar-cli (fork)
+        env:
+          REPO: ${{ inputs.stellar_cli_repo }}
+          CLI_VERSION: ${{ inputs.stellar_cli_version }}
+        run: |
+          set -euo pipefail
+          url="https://github.com/${REPO}/releases/download/v${CLI_VERSION}/stellar-cli-${CLI_VERSION}-x86_64-unknown-linux-gnu.tar.gz"
+          echo "installing $url"
+          curl -fsSL "$url" -o /tmp/stellar.tar.gz
+          sudo tar -xzf /tmp/stellar.tar.gz -C /usr/local/bin stellar
+          stellar --version
+
+      - name: Resolve the contract and the target Wasm
+        id: resolve
+        env:
+          STELLAR_ACCOUNT: ${{ secrets.signing_key }}
+        run: |
+          set -euo pipefail
+          # Option<String> and Option<Symbol> arguments take a JSON string.
+          version_args=()
+          if [ -n "$VERSION" ]; then version_args=(--version "\"$VERSION\""); fi
+
+          id=$(stellar contract invoke --id "$REGISTRY" --send=no -- \
+            fetch_contract_id --contract_name "$CONTRACT_NAME")
+          id=${id//\"/}
+          echo "contract_id=$id" >>"$GITHUB_OUTPUT"
+          echo "CONTRACT_ID=$id" >>"$GITHUB_ENV"
+
+          target=$(stellar contract invoke --id "$REGISTRY" --send=no -- \
+            fetch_hash --wasm_name "$WASM_NAME" "${version_args[@]}")
+          target=${target//\"/}
+          echo "TARGET_HASH=$target" >>"$GITHUB_ENV"
+
+          stellar contract fetch --id "$id" -o current.wasm
+          current=$(sha256sum current.wasm | cut -d' ' -f1)
+          echo "previous_wasm_hash=$current" >>"$GITHUB_OUTPUT"
+          echo "CURRENT_HASH=$current" >>"$GITHUB_ENV"
+          echo "$CONTRACT_NAME ($id) runs $current; $WASM_NAME ${VERSION:-latest} is $target"
+
+      - name: Upgrade
+        id: upgrade
+        env:
+          # Source (fee payer) and signer for a smart-account admin, both from
+          # the env, never argv.
+          STELLAR_ACCOUNT: ${{ secrets.signing_key }}
+          STELLAR_SIGN_WITH_KEY: ${{ secrets.signing_key }}
+        run: |
+          set -euo pipefail
+          if [ "$CURRENT_HASH" = "$TARGET_HASH" ]; then
+            echo "$CONTRACT_NAME already runs $TARGET_HASH; skipping"
+            echo "upgraded=false" >>"$GITHUB_OUTPUT"
+            echo "wasm_hash=$CURRENT_HASH" >>"$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          args=(upgrade_contract --name "$CONTRACT_NAME" --wasm_name "$WASM_NAME")
+          if [ -n "$VERSION" ]; then args+=(--version "\"$VERSION\""); fi
+          if [ -n "$UPGRADE_FN" ]; then args+=(--upgrade_fn "\"$UPGRADE_FN\""); fi
+          stellar contract invoke --id "$REGISTRY" -- "${args[@]}"
+
+          stellar contract fetch --id "$CONTRACT_ID" -o upgraded.wasm
+          after=$(sha256sum upgraded.wasm | cut -d' ' -f1)
+          if [ "$after" != "$TARGET_HASH" ]; then
+            echo "contract runs $after after the upgrade, expected $TARGET_HASH" >&2
+            exit 1
+          fi
+          echo "upgraded=true" >>"$GITHUB_OUTPUT"
+          echo "wasm_hash=$after" >>"$GITHUB_OUTPUT"
+
+      - name: Summary
+        env:
+          UPGRADED: ${{ steps.upgrade.outputs.upgraded }}
+        run: |
+          jq -n \
+            --arg registry "$REGISTRY" --arg contract_name "$CONTRACT_NAME" \
+            --arg contract_id "$CONTRACT_ID" --arg wasm_name "$WASM_NAME" \
+            --arg version "${VERSION:-latest}" --arg network "$STELLAR_NETWORK" \
+            --arg previous_wasm_hash "$CURRENT_HASH" --arg wasm_hash "$TARGET_HASH" \
+            --arg upgraded "$UPGRADED" \
+            '$ARGS.named' >upgrade-receipt.json
+          {
+            if [ "$UPGRADED" = true ]; then verb="upgraded to"; else verb="already runs"; fi
+            echo "### $CONTRACT_NAME $verb $WASM_NAME ${VERSION:-latest}"
+            echo '```json'; cat upgrade-receipt.json; echo '```'
+          } >>"$GITHUB_STEP_SUMMARY"
