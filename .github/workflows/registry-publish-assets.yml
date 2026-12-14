@@ -19,6 +19,11 @@ name: Publish Release Assets to Registry
 # abort the batch: the loop finishes the rest and the job fails at the end,
 # listing every failure.
 #
+# Promoting to mainnet: set `promote_from_network` (testnet) and each asset
+# must already be published there under the same name and version with the
+# same hash, or it fails as `not-promotable`. The README has a manually
+# dispatched caller for this.
+#
 # Signing key from a GitHub environment: set the `environment` input (a caller
 # job can't set `environment:` itself) and pass `signing_key` naming the
 # environment secret; GitHub resolves it in the publish job, which runs in that
@@ -98,6 +103,20 @@ on:
         required: false
         default: ""
         type: string
+      promote_from_network:
+        description: >-
+          testnet | futurenet: publish only assets already published there under
+          the same name and version with the same hash. Empty = no check.
+        required: false
+        default: ""
+        type: string
+      promote_from_registry:
+        description: >-
+          Registry contract id (C…) override on `promote_from_network`. Empty =
+          the CLI's built-in verified registry for that network.
+        required: false
+        default: ""
+        type: string
       dry_run:
         description: "Simulate every publish without submitting transactions."
         required: false
@@ -145,7 +164,7 @@ on:
         required: true
     outputs:
       receipts:
-        description: "JSON array [{wasm_name, version, wasm_hash, method, status}] — method: publish | publish_hash (absent when skipped); status: published | already-published | unchanged | hash-mismatch | failed."
+        description: "JSON array [{wasm_name, version, wasm_hash, method, status}] — method: publish | publish_hash (absent when skipped); status: published | already-published | unchanged | hash-mismatch | not-promotable | failed."
         value: ${{ jobs.publish.outputs.receipts }}
 
 jobs:
@@ -242,6 +261,8 @@ jobs:
           VERSION: ${{ inputs.version }}
           PACKAGES: ${{ inputs.packages }}
           MAX_WASM: ${{ inputs.publish_max_wasm_bytes }}
+          SRC_NETWORK: ${{ inputs.promote_from_network }}
+          SRC_REGISTRY: ${{ inputs.promote_from_registry }}
         run: |
           set -euo pipefail
           semver='[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?'
@@ -261,6 +282,22 @@ jobs:
           # not ignored, so export conditionally.
           if [ -n "$REGISTRY_INPUT" ]; then export STELLAR_REGISTRY_CONTRACT_ID="$REGISTRY_INPUT"; fi
           if [ -n "$INCLUSION_FEE" ]; then export STELLAR_INCLUSION_FEE="$INCLUSION_FEE"; fi
+          case "$SRC_NETWORK" in
+            "") ;;
+            testnet) src_rpc=https://soroban-testnet.stellar.org; src_pass="Test SDF Network ; September 2015" ;;
+            futurenet) src_rpc=https://rpc-futurenet.stellar.org; src_pass="Test SDF Future Network ; October 2022" ;;
+            *) echo "::error::promote_from_network must be testnet or futurenet, not $SRC_NETWORK"; exit 1 ;;
+          esac
+          # fetch-hash on the promote-from network; a read needs no funded account there.
+          src_fetch_hash() {
+            if [ -n "$SRC_REGISTRY" ]; then
+              STELLAR_NETWORK="$SRC_NETWORK" STELLAR_RPC_URL="$src_rpc" STELLAR_NETWORK_PASSPHRASE="$src_pass" \
+                STELLAR_REGISTRY_CONTRACT_ID="$SRC_REGISTRY" stellar-registry fetch-hash "$@"
+            else
+              env -u STELLAR_REGISTRY_CONTRACT_ID STELLAR_NETWORK="$SRC_NETWORK" STELLAR_RPC_URL="$src_rpc" \
+                STELLAR_NETWORK_PASSPHRASE="$src_pass" stellar-registry fetch-hash "$@"
+            fi
+          }
           EXTRA=()
           if [ -n "$AUTHOR" ]; then EXTRA+=(--author "$AUTHOR"); fi
           if [ "$DRY_RUN" = "true" ]; then EXTRA+=(--dry-run); fi
@@ -290,6 +327,18 @@ jobs:
             seen="$seen$pkg "
             wname="${NAME_PREFIX}${pkg}"
             hash=$(sha256sum "$w" | cut -d' ' -f1)
+
+            if [ -n "$SRC_NETWORK" ]; then
+              src=$(src_fetch_hash "$wname" --version "$ver" 2>/dev/null) || src=""
+              if [ "$src" != "$hash" ]; then
+                echo "::error::$wname v$ver is '${src:-not published}' on $SRC_NETWORK, but the asset is $hash; publish it there first"
+                failed="$failed $wname@$ver"
+                receipts=$(jq -c --arg n "$wname" --arg v "$ver" --arg h "$hash" \
+                  '. + [{wasm_name:$n, version:$v, wasm_hash:$h, status:"not-promotable"}]' <<<"$receipts")
+                continue
+              fi
+              echo "$wname v$ver matches $SRC_NETWORK ($hash)"
+            fi
 
             # Idempotency preflight: same version + same hash on-chain = done;
             # same version + different hash = refuse. A fetch-hash failure means
