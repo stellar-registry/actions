@@ -15,8 +15,8 @@ name: Build and Release Contract
 #   - stellar-scaffold-cli (`scaffold_version`): drives the build and embeds
 #     its version, and the stellar-cli library version it links, as wasm meta.
 #   - stellar-cli (`stellar_cli_version`): runs `contract optimize`.
-# Changing a default changes the hash of every caller that relies on it, so
-# it is a major release.
+# Changing a default changes the hash of every caller that relies on it once
+# they repin. It is a minor release whose notes say so.
 #
 # `builder: stellar` (opt-in) builds with `stellar contract build` from
 # stellar-cli instead of scaffold, for contracts scaffold can't build: a
