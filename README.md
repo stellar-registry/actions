@@ -107,7 +107,7 @@ workflow runs on; a macOS arm64 build of the same inputs can differ):
 | Tool | Version used | Default |
 | --- | --- | --- |
 | rustc | the repo's `rust-toolchain.toml` / `rust-toolchain` channel if it is concrete (`1.99.0`, `nightly-2026-01-01`), else the `rust_toolchain` input | `1.99.1` |
-| stellar-scaffold-cli (`stellar scaffold build`) | `scaffold_version` | `0.0.31` |
+| stellar-scaffold-cli (`stellar scaffold build`) | `scaffold_version` | `0.0.34` |
 | stellar-cli (`stellar contract optimize`) | `stellar_cli_version` | `28.1.0` |
 
 A floating channel in the toolchain file (`stable`, `1.99`) doesn't fail the
