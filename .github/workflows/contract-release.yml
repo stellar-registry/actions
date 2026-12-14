@@ -71,7 +71,7 @@ on:
       scaffold_version:
         description: "Exact stellar-scaffold-cli release to install (runs `stellar scaffold build`)."
         required: false
-        default: "0.0.31"
+        default: "0.0.34"
         type: string
       builder:
         description: >-
