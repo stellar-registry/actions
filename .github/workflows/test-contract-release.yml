@@ -6,7 +6,7 @@ name: Test contract-release
 #   - reproduce: builder scaffold with the toolchain those releases were built
 #     with (scaffold 0.0.27, stellar-cli 26.0.0, rustc 1.99.0 where the repo's
 #     toolchain file doesn't pin one) must give each released asset's sha256.
-#   - sdk30: builder stellar with stellar-cli 30.0.1 must build perch's
+#   - sdk30: builder stellar with stellar-cli 30.1.0 must build perch's
 #     soroban-sdk 30 contract and keep the binver and name meta.
 
 on:
@@ -62,8 +62,8 @@ jobs:
       package: perch-mldsa-verifier
       release_name: sdk30-perch-mldsa-verifier
       builder: stellar
-      stellar_cli_version: "30.0.1"
-      stellar_cli_sha256: 48c70074020e09af0a3ebbd2bf62d53c9aec47935e49a112d3cd90fb4e37658f
+      stellar_cli_version: "30.1.0"
+      stellar_cli_sha256: 3b63e324c205273d06bced9a629b8b797b39bd160c75badfc261cebf0fcba67b
       dry_run: true
       dry_run_repository: stellar-registry/perch
       dry_run_ref: 1fb14767a23ff4489e8a84a435ad90bd7de47fe9
@@ -148,6 +148,6 @@ jobs:
               print(f"{k}={v}")
           want = {"binver": "0.1.1", "name": "perch-mldsa-verifier"}
           bad = {k: meta.get(k) for k, v in want.items() if meta.get(k) != v}
-          if bad or not meta.get("rssdkver", "").startswith("30.") or not meta.get("cliver", "").startswith("30.0.1"):
+          if bad or not meta.get("rssdkver", "").startswith("30.") or not meta.get("cliver", "").startswith("30.1.0"):
               sys.exit(f"unexpected meta: {bad or meta}")
           EOF
