@@ -108,7 +108,7 @@ workflow runs on; a macOS arm64 build of the same inputs can differ):
 | --- | --- | --- |
 | rustc | the repo's `rust-toolchain.toml` / `rust-toolchain` channel if it is concrete (`1.99.0`, `nightly-2026-01-01`), else the `rust_toolchain` input | `1.99.1` |
 | stellar-scaffold-cli (`stellar scaffold build`) | `scaffold_version` | `0.0.34` |
-| stellar-cli (`stellar contract optimize`) | `stellar_cli_version` | `28.1.0` |
+| stellar-cli (`stellar contract optimize`) | `stellar_cli_version` | `30.1.0` |
 
 A floating channel in the toolchain file (`stable`, `1.99`) doesn't fail the
 build: it's overridden by `rust_toolchain` with a warning. Pin the file to a
@@ -135,8 +135,8 @@ that scaffold adds (registry-publish checks `binver`).
     package: my-sdk30-contract
     release_name: my-sdk30-contract-v1.0.0
     builder: stellar
-    stellar_cli_version: "30.0.1"
-    stellar_cli_sha256: 48c70074020e09af0a3ebbd2bf62d53c9aec47935e49a112d3cd90fb4e37658f
+    stellar_cli_version: "30.1.0"
+    stellar_cli_sha256: 3b63e324c205273d06bced9a629b8b797b39bd160c75badfc261cebf0fcba67b
 ```
 
 The wasm has no `scaffold_version` meta, and its `cliver` is the stellar-cli
