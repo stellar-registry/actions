@@ -23,7 +23,7 @@ name: Build and Release Contract
 # soroban-sdk N contract needs a builder that reports stellar-cli N or later,
 # and scaffold reports the stellar-cli library it links. That stellar-cli is
 # downloaded and checked against `stellar_cli_sha256`, and the build adds the
-# `binver` and `name` meta scaffold would have added.
+# meta scaffold would have added, except `scaffold_version`.
 
 on:
   workflow_call:
@@ -346,9 +346,34 @@ jobs:
 
           # Build the contract
           if [ "$BUILDER" = stellar ]; then
-            # scaffold adds binver and name itself; registry-publish checks binver.
-            stellar contract build "${args[@]}" --optimize=false \
-              --meta "binver=$PACKAGE_VERSION" --meta "name=$PACKAGE_NAME"
+            # The meta scaffold adds itself, by its rules: the package's fields when
+            # `cargo_inherit` is set, then everything in [package.metadata.stellar].
+            # `binver` (registry-publish checks it) and `name` are always set.
+            jq --raw-output0 --arg p "$PACKAGE_NAME" --arg home "$HOME_DOMAIN" '
+              def flat($k):
+                if type == "null" then empty
+                elif type == "object" then
+                  to_entries[] | .key as $c | .value | flat(if $k == "" then $c else "\($k).\($c)" end)
+                elif type == "array" and any(.[]; type == "array" or type == "object") then
+                  to_entries[] | .key as $i | .value | flat("\($k)[\($i)]")
+                elif type == "array" then {($k): (map(tostring) | join(","))}
+                else {($k): tostring} end;
+              def rename($from; $to): if has($from) then .[$to] = .[$from] | del(.[$from]) else . end;
+              .packages[] | select(.name == $p)
+              | {name, binver: .version}
+                + (if .metadata.stellar.cargo_inherit? == true then
+                     {authors: (.authors | join(", ")), homepage, repository}
+                     | with_entries(select((.value // "") | test("\\S")))
+                   else {} end)
+                + ([.metadata.stellar? | flat("")] | add // {})
+              | del(.rsver, .rssdkver, .cargo_inherit)
+              | rename("version"; "binver") | rename("repository"; "source_repo") | rename("homepage"; "home_domain")
+              # Already passed above.
+              | del(.source_repo) | if $home != "" then del(.home_domain) else . end
+              | to_entries | sort_by(.key)[] | "\(.key)=\(.value)"
+            ' <<<"$CARGO_METADATA" >"$RUNNER_TEMP/meta"
+            while IFS= read -r -d '' kv; do args+=(--meta "$kv"); done <"$RUNNER_TEMP/meta"
+            stellar contract build "${args[@]}" --optimize=false
           else
             stellar scaffold build "${args[@]}"
           fi

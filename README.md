@@ -127,8 +127,9 @@ soroban-sdk 30 added a build check that requires stellar-cli 30 or later, and
 scaffold reports the stellar-cli library it links (28.1.0 in scaffold 0.0.31
 to 0.0.34). `builder: stellar` builds with `stellar contract build` from
 `stellar_cli_version`, installed from the release's x86_64 Linux archive and
-checked against `stellar_cli_sha256`, and adds the `binver` and `name` meta
-that scaffold adds (registry-publish checks `binver`).
+checked against `stellar_cli_sha256`. It adds the meta scaffold would: `binver`
+(which registry-publish checks), `name`, and with `cargo_inherit = true`, the
+package's `authors` and anything else in `[package.metadata.stellar]`.
 
 ```yaml
   with:
